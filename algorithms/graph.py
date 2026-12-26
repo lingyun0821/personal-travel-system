@@ -139,6 +139,9 @@ def _build_graph(
     """由统一的顶点/边记录构造 Graph。"""
     graph = Graph()
     coords = _fallback_coordinates([int(row[0]) for row in vertex_rows])
+    for row in vertex_rows:
+        if len(row) > 5 and row[4] not in (None, "") and row[5] not in (None, ""):
+            coords[int(row[0])] = (float(row[4]), float(row[5]))
     if coordinate_overrides:
         coords.update(coordinate_overrides)
 
@@ -184,9 +187,17 @@ def load_graph(db_path: Path | str | None = None) -> Graph:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='vertices'"
             ).fetchone()
             if has_vertices:
-                vertex_rows = connection.execute(
-                    "SELECT id, name, category, place_id FROM vertices"
-                ).fetchall()
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(vertices)")
+                }
+                if {"x", "y"}.issubset(columns):
+                    vertex_rows = connection.execute(
+                        "SELECT id, name, category, place_id, x, y FROM vertices"
+                    ).fetchall()
+                else:
+                    vertex_rows = connection.execute(
+                        "SELECT id, name, category, place_id FROM vertices"
+                    ).fetchall()
             else:
                 vertex_rows = connection.execute(
                     "SELECT id, name, category, NULL FROM places"

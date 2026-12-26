@@ -51,3 +51,62 @@
 ```bash
 PYTHONPATH=. python -m unittest discover -s tests -p "test_route.py" -v
 ```
+
+共 14 个用例，包含 `vertices` 表（交叉口 + 建筑物）加载与坐标读取的回归测试。
+
+## 五、给 A 的 `vertices` 表扩充契约
+
+当前 `roads.start_point / end_point` 指向 `places.id`（5 个大地点），不满足作业「交叉口和建筑物作为顶点」的要求。A 扩充正式数据时建议新增下表，并把道路起终点改为引用 `vertices.id`：
+
+```sql
+CREATE TABLE IF NOT EXISTS vertices (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,          -- 'intersection' / 'building' / 'facility'
+    place_id INTEGER NOT NULL REFERENCES places(id),
+    x REAL,                          -- 可选：内部坐标系坐标，供地图展示
+    y REAL
+);
+```
+
+- `load_graph()` 会优先读取 `vertices` 表；若含 `x/y` 列则直接使用，否则回退为环形占位坐标；也兼容 `data/vertices.csv`（`id,x,y`）覆盖坐标。
+- 只要 `roads` 表保留 `start_point, end_point, distance, ideal_speed, congestion, walkable, bikeable, shuttle_available` 这 9 个字段，C 的全部算法与页面无需修改。
+- 关于「主地点（≥200 个景区/校园）」与「内部顶点（每个 ≥20 个建筑物）」：推荐用 `places` 保存景区/校园，`vertices.place_id` 关联其内部的交叉口与建筑物，避免把大地点和建筑物混在同一层。
+
+## 六、规模压测结果（报告「算法对比」实测数据）
+
+压测脚本：`tests/benchmark_route.py`；夹具生成器：`tests/route_fixtures.py`。所有数据均为内存或临时 SQLite 库生成，**不改动 A 的正式数据**。复现命令：
+
+```bash
+PYTHONPATH=. python -m tests.benchmark_route
+```
+
+### 场景一：合成大图（V=220，E=639，10 个目标）
+
+| 项目 | 耗时 / 代价 |
+|---|---|
+| 构造图 | 0.0066 s |
+| 单目标 Dijkstra（distance / time / multi_modal） | 0.0000 / 0.0000 / 0.0052 s |
+| 两两最短路径矩阵（11×11，110 次 Dijkstra） | 0.0219 s |
+| 最近邻 + 2-opt（10 目标） | 0.000744 s，回路代价 3937.70 |
+| 分支限界（10 目标） | 0.120837 s，回路代价 3754.40（精确最优） |
+| 全枚举（10 目标） | 超过上限 8，已拦截，避免 10! 爆炸 |
+| 最近邻 + 2-opt 相对最优解偏差 | 4.88% |
+
+8 个目标时三种方法同场对比：最近邻+2-opt `0.000452 s`、分支限界 `0.023471 s`、全枚举 `0.173726 s`，三者回路代价均为 `3069.90`（偏差 0.00%）。
+
+### 场景二：交叉口 + 建筑物 `vertices` 表（200 地点 / 800 交叉口 / 4000 建筑物 / 9998 有向边，10 个建筑物目标）
+
+| 项目 | 耗时 / 代价 |
+|---|---|
+| `load_graph()` 加载临时库 | 0.1558 s |
+| 单目标 Dijkstra（distance / time / multi_modal） | 0.0221 / 0.0182 / 0.1060 s |
+| 两两最短路径矩阵（11×11） | 0.0076 s |
+| 最近邻 + 2-opt（10 目标） | 0.000430 s，回路代价 2131.20 |
+| 分支限界（10 目标） | 0.819814 s，回路代价 2131.20（精确最优） |
+| 全枚举（10 目标） | 超过上限 8，已拦截 |
+| 最近邻 + 2-opt 相对最优解偏差 | 0.00% |
+
+8 个目标时三者代价均为 `1811.20`；耗时分别为最近邻+2-opt `0.000251 s`、分支限界 `0.049979 s`、全枚举 `0.272859 s`。
+
+**结论**：全枚举随目标数呈 `n!` 增长，8→10 个目标时分支限界耗时从约 0.05 s 增至约 0.82 s（约 16 倍），10 个目标已超过全枚举上限；最近邻+2-opt 在两种规模下均保持毫秒级，且在上述样例中与精确最优解偏差为 0%～4.88%，适合实际规模使用。待 A 的正式数据到位后，直接用 `load_graph()` 复测即可。

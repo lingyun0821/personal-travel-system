@@ -167,6 +167,27 @@ class TestMultiTargetRoute(unittest.TestCase):
             self.assertEqual(len(graph.edges), 1)
             self.assertTrue(shortest_path(graph, 1, 2).found)
 
+    def test_load_graph_from_vertices_table(self) -> None:
+        """A 扩充 vertices 表（交叉口+建筑物）后，load_graph 能读取顶点与坐标。"""
+        from tests.route_fixtures import build_intersection_building_db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "vertices.db"
+            stats = build_intersection_building_db(
+                db_path, num_places=3, intersections_per_place=4, buildings_per_place=20
+            )
+            graph = load_graph(db_path)
+            self.assertEqual(len(graph.vertices), stats["vertices"])
+            self.assertEqual(len(graph.edges), stats["edges"])
+            self.assertEqual(graph.vertices[1].category, "intersection")
+            self.assertEqual(graph.vertices[5].category, "building")
+            self.assertNotEqual(graph.vertices[1].x, graph.vertices[25].x)
+            self.assertEqual(
+                sum(v.category == "intersection" for v in graph.vertices.values()),
+                stats["intersections"],
+            )
+            self.assertTrue(shortest_path(graph, 1, 72).found)
+
 
 if __name__ == "__main__":
     unittest.main()
