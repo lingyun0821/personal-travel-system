@@ -1,0 +1,10 @@
+[server]
+port = 8501
+headless = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#4CAF50"
