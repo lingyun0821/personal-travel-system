@@ -1,0 +1,3 @@
+
+id,start_point,end_point,distance,ideal_speed,congestion,walkable,bikeable,shuttle_available
+1,起点编号,终点编号,道路距离,理想速度,拥挤度,1,1,0
