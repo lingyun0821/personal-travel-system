@@ -141,6 +141,10 @@ def main():
     try:
         create_tables(connection)
 
+        connection.execute("DELETE FROM osm_places")
+        connection.execute("DELETE FROM osm_facilities")
+        connection.execute("DELETE FROM osm_roads")
+
         places = read_csv("bupt_places_osm.csv")
         facilities = read_csv("bupt_facilities_osm.csv")
         roads = read_csv("bupt_roads_osm.csv")

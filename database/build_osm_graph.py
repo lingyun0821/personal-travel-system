@@ -108,6 +108,9 @@ def main():
     try:
         create_tables(connection)
 
+        connection.execute("DELETE FROM osm_graph_nodes")
+        connection.execute("DELETE FROM osm_graph_edges")
+
         node_count = import_nodes(connection)
         edge_count = import_edges(connection)
 

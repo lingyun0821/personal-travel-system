@@ -72,6 +72,13 @@ def main():
     tree = ET.parse(OSM_PATH)
     root = tree.getroot()
 
+    bounds = root.find("bounds")
+
+    min_lat = float(bounds.attrib["minlat"])
+    min_lon = float(bounds.attrib["minlon"])
+    max_lat = float(bounds.attrib["maxlat"])
+    max_lon = float(bounds.attrib["maxlon"])
+
     node_coordinates = {}
 
     for node in root.findall("node"):
@@ -95,8 +102,6 @@ def main():
         if not name:
             continue
 
-        element_id = element.attrib["id"]
-
         if element.tag == "node":
             lat = float(element.attrib["lat"])
             lon = float(element.attrib["lon"])
@@ -114,6 +119,7 @@ def main():
                 node_coordinates[item][0]
                 for item in references
             ]
+
             longitudes = [
                 node_coordinates[item][1]
                 for item in references
@@ -121,6 +127,12 @@ def main():
 
             lat = sum(latitudes) / len(latitudes)
             lon = sum(longitudes) / len(longitudes)
+
+        if not (
+            min_lat <= lat <= max_lat
+            and min_lon <= lon <= max_lon
+        ):
+            continue
 
         category = classify_place(tags)
 
@@ -138,6 +150,7 @@ def main():
                 "source": "OpenStreetMap",
             }
         )
+
         place_id += 1
 
         if tags.get("amenity") or tags.get("shop"):
@@ -151,6 +164,7 @@ def main():
                     "source": "OpenStreetMap",
                 }
             )
+
             facility_id += 1
 
     for way in root.findall("way"):
@@ -169,12 +183,32 @@ def main():
         if len(references) < 2:
             continue
 
+        way_coordinates = [
+            node_coordinates[node_id]
+            for node_id in references
+        ]
+
+        inside_bounds = all(
+            min_lat <= lat <= max_lat
+            and min_lon <= lon <= max_lon
+            for lat, lon in way_coordinates
+        )
+
+        if not inside_bounds:
+            continue
+
         distance = 0
 
         for start, end in zip(references, references[1:]):
             lat1, lon1 = node_coordinates[start]
             lat2, lon2 = node_coordinates[end]
-            distance += haversine(lat1, lon1, lat2, lon2)
+
+            distance += haversine(
+                lat1,
+                lon1,
+                lat2,
+                lon2,
+            )
 
         roads.append(
             {
@@ -185,14 +219,31 @@ def main():
                 "ideal_speed": 1.4,
                 "congestion": 0.8,
                 "walkable": 1,
-                "bikeable": 1 if highway_type not in {"footway", "steps"} else 0,
+                "bikeable": (
+                    1
+                    if highway_type not in {"footway", "steps"}
+                    else 0
+                ),
                 "shuttle_available": 0,
                 "road_type": highway_type,
                 "name": tags.get("name", ""),
                 "source": "OpenStreetMap",
             }
         )
+
         road_id += 1
+
+    if not places:
+        print("没有提取到地点数据")
+        return
+
+    if not facilities:
+        print("没有提取到设施数据")
+        return
+
+    if not roads:
+        print("没有提取到道路数据")
+        return
 
     with open(
         DATA_DIR / "bupt_places_osm.csv",
@@ -200,7 +251,10 @@ def main():
         encoding="utf-8-sig",
         newline="",
     ) as file:
-        writer = csv.DictWriter(file, fieldnames=places[0].keys())
+        writer = csv.DictWriter(
+            file,
+            fieldnames=places[0].keys(),
+        )
         writer.writeheader()
         writer.writerows(places)
 
@@ -210,7 +264,10 @@ def main():
         encoding="utf-8-sig",
         newline="",
     ) as file:
-        writer = csv.DictWriter(file, fieldnames=facilities[0].keys())
+        writer = csv.DictWriter(
+            file,
+            fieldnames=facilities[0].keys(),
+        )
         writer.writeheader()
         writer.writerows(facilities)
 
@@ -220,7 +277,10 @@ def main():
         encoding="utf-8-sig",
         newline="",
     ) as file:
-        writer = csv.DictWriter(file, fieldnames=roads[0].keys())
+        writer = csv.DictWriter(
+            file,
+            fieldnames=roads[0].keys(),
+        )
         writer.writeheader()
         writer.writerows(roads)
 
