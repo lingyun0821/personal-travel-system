@@ -4,8 +4,11 @@
 1. 顶点代表「交叉口或建筑物」，边代表「单行道路」，因此默认按有向图处理。
 2. load_graph() 统一向上层提供 Graph 对象，C 模块的算法只依赖本接口，
    不直接依赖 A 模块的具体表结构或数据量。
-3. 加载优先级：SQLite 的 vertices 表（若 A 已扩充）→ places 表 → CSV 测试数据。
-   若存在 data/vertices.csv，可用其中的 x/y 坐标覆盖顶点坐标，供地图展示使用。
+3. 加载优先级：SQLite 的 vertices / osm_graph_nodes / places 表 → CSV 事实数据。
+   坐标来源：vertices 表 x/y → data/vertices.csv → osm_graph_nodes 表 → data/map.osm 节点经纬度 → 占位坐标。
+4. 兼容 A 的真实 OSM 数据（data/map.osm、roads_final.csv、roads_osm_segments.csv、
+   osm_graph_nodes / osm_graph_edges 表）；源数据中「未提供」的业务属性按 highway 类型
+   采用统一默认推断值，并在文档中注明为教学默认参数，不伪造实测值。
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 import csv
 import math
 import sqlite3
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +35,25 @@ MODE_COLUMN = {
     MODE_BIKE: "bikeable",
     MODE_SHUTTLE: "shuttle_available",
 }
+
+# 与 docs/road_edge_completion_plan.md 保持一致：
+# (walkable, bikeable, shuttle_available, ideal_speed)
+ROAD_TYPE_DEFAULTS = {
+    "footway": (1, 0, 0, 1.0),
+    "path": (1, 0, 0, 1.0),
+    "steps": (1, 0, 0, 1.0),
+    "elevator": (1, 0, 0, 1.0),
+    "residential": (1, 1, 0, 1.4),
+    "unclassified": (1, 1, 0, 1.4),
+    "service": (1, 1, 0, 1.4),
+    "tertiary": (1, 1, 1, 1.4),
+    "tertiary_link": (1, 1, 1, 1.4),
+    "secondary": (1, 1, 1, 1.4),
+    "primary": (1, 1, 1, 1.4),
+}
+DEFAULT_ROAD_ATTRS = (1, 1, 0, 1.4)
+DEFAULT_CONGESTION = 0.8
+MISSING_MARKERS = {"", "未提供", "none", "null", "-"}
 
 
 @dataclass(frozen=True)
@@ -58,6 +81,7 @@ class Edge:
     walkable: bool = True
     bikeable: bool = False
     shuttle_available: bool = False
+    road_type: str = ""
 
     def supports(self, mode: str) -> bool:
         """判断该道路是否允许指定交通工具通行。"""
@@ -122,19 +146,81 @@ def _read_csv_dict(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(file))
 
 
-def _load_coordinate_overrides() -> dict[int, tuple[float, float]]:
+def _is_missing(value) -> bool:
+    return value is None or str(value).strip().lower() in MISSING_MARKERS
+
+
+def _number(value, default: float) -> float:
+    """把「未提供」或空值回退为默认数值。"""
+    if _is_missing(value):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _flag(value, default: int) -> int:
+    """把「未提供」或空值回退为默认 0/1 标记。"""
+    if _is_missing(value):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _load_coordinate_overrides(directory: Path) -> dict[int, tuple[float, float]]:
     """读取可选的 data/vertices.csv（id,x,y），用于替换占位坐标。"""
     overrides: dict[int, tuple[float, float]] = {}
-    for row in _read_csv_dict(DATA_DIR / "vertices.csv"):
+    for row in _read_csv_dict(directory / "vertices.csv"):
         if {"id", "x", "y"}.issubset(row):
             overrides[int(row["id"])] = (float(row["x"]), float(row["y"]))
     return overrides
+
+
+def _load_osm_coordinates(osm_path: Path) -> dict[int, tuple[float, float]]:
+    """解析 data/map.osm 的 node 经纬度；以经度作 x、纬度作 y 供拓扑展示。"""
+    if not osm_path.exists():
+        return {}
+    coords: dict[int, tuple[float, float]] = {}
+    for _, elem in ET.iterparse(osm_path, events=("end",)):
+        if elem.tag == "node":
+            node_id, lat, lon = elem.attrib.get("id"), elem.attrib.get("lat"), elem.attrib.get("lon")
+            if node_id and lat and lon:
+                coords[int(node_id)] = (float(lon), float(lat))
+            elem.clear()
+    return coords
+
+
+def _edge_row_from_csv(row: dict[str, str]) -> tuple[tuple, str]:
+    """读取 A 的 OSM 道路 CSV，缺失的业务属性留空由 _build_graph 按 road_type 推断。"""
+    road_type = row.get("road_type", "") or ""
+    edge_row = (
+        int(row["id"]),
+        int(row["start_point"]),
+        int(row["end_point"]),
+        float(row["distance"]),
+        row.get("ideal_speed", ""),
+        row.get("congestion", ""),
+        row.get("walkable", ""),
+        row.get("bikeable", ""),
+        row.get("shuttle_available", ""),
+    )
+    return edge_row, road_type
+
+
+def _osm_vertex_rows(edge_rows: list[tuple]) -> list[tuple]:
+    """OSM 道路端点作为图顶点，真实坐标由 map.osm / osm_graph_nodes 提供。"""
+    endpoint_ids = sorted({int(row[1]) for row in edge_rows} | {int(row[2]) for row in edge_rows})
+    return [(vid, f"OSM节点{vid}", "intersection", None) for vid in endpoint_ids]
 
 
 def _build_graph(
     vertex_rows: list[tuple],
     edge_rows: list[tuple],
     coordinate_overrides: dict[int, tuple[float, float]] | None = None,
+    edge_road_types: list[str] | None = None,
 ) -> Graph:
     """由统一的顶点/边记录构造 Graph。"""
     graph = Graph()
@@ -153,67 +239,153 @@ def _build_graph(
         x, y = coords.get(vertex_id, (0.0, 0.0))
         graph.add_vertex(Vertex(vertex_id, name, category, x, y, place_id))
 
-    for row in edge_rows:
+    for index, row in enumerate(edge_rows):
+        start, end = int(row[1]), int(row[2])
+        if start == end:
+            continue  # 跳过自环，避免污染最短路与地图展示
+        road_type = edge_road_types[index] if edge_road_types and index < len(edge_road_types) else ""
+        walk, bike, shuttle, speed = ROAD_TYPE_DEFAULTS.get(road_type, DEFAULT_ROAD_ATTRS)
         graph.add_edge(
             Edge(
                 id=int(row[0]),
-                start=int(row[1]),
-                end=int(row[2]),
+                start=start,
+                end=end,
                 distance=float(row[3]),
-                ideal_speed=float(row[4]),
-                congestion=float(row[5]),
-                walkable=bool(int(row[6])),
-                bikeable=bool(int(row[7])),
-                shuttle_available=bool(int(row[8])),
+                ideal_speed=_number(row[4], speed),
+                congestion=_number(row[5], DEFAULT_CONGESTION),
+                walkable=bool(_flag(row[6], walk)),
+                bikeable=bool(_flag(row[7], bike)),
+                shuttle_available=bool(_flag(row[8], shuttle)),
+                road_type=road_type,
             )
         )
     return graph
 
 
-def load_graph(db_path: Path | str | None = None) -> Graph:
+def load_graph(
+    db_path: Path | str | None = None,
+    data_dir: Path | str | None = None,
+    osm_path: Path | str | None = None,
+) -> Graph:
     """加载道路有向图，供 C 模块所有算法与页面统一调用。
 
-    兼容两种数据来源：
-    - SQLite（优先）：若存在 vertices 表则读取真实顶点，否则暂时用 places 表；
-    - CSV（数据库尚未初始化时）：读取 data/places.csv 和 data/roads.csv。
+    数据源优先级：
+    - SQLite：osm_graph_edges（A 的 OSM 道路图） > roads；顶点优先 vertices 表，
+      其次由 OSM 边端点生成；坐标来自 vertices 表 / map.osm / vertices.csv。
+    - CSV：roads_osm_segments.csv > roads_final.csv > roads.csv；
+      OSM 道路文件配合 map.osm 节点坐标，旧 roads.csv 配合 places.csv。
     """
-    overrides = _load_coordinate_overrides()
+    directory = Path(data_dir) if data_dir is not None else DATA_DIR
+    osm_file = Path(osm_path) if osm_path is not None else (directory / "map.osm")
+    overrides = _load_coordinate_overrides(directory)
+    osm_coords = _load_osm_coordinates(osm_file)
     path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
 
     if path.exists():
         connection = sqlite3.connect(path)
         try:
-            has_vertices = connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='vertices'"
-            ).fetchone()
-            if has_vertices:
-                columns = {
-                    row[1] for row in connection.execute("PRAGMA table_info(vertices)")
-                }
-                if {"x", "y"}.issubset(columns):
-                    vertex_rows = connection.execute(
-                        "SELECT id, name, category, place_id, x, y FROM vertices"
-                    ).fetchall()
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            vertex_rows: list[tuple] = []
+            edge_rows: list[tuple] = []
+            road_types: list[str] = []
+
+            if "osm_graph_nodes" in tables:
+                for node_id, lat, lon in connection.execute(
+                    "SELECT node_id, latitude, longitude FROM osm_graph_nodes"
+                ):
+                    osm_coords[int(node_id)] = (float(lon), float(lat))
+
+            if "osm_graph_edges" in tables:
+                for edge_id, start_node, end_node, distance, road_type in connection.execute(
+                    """SELECT edge_id, start_node, end_node, distance, road_type
+                       FROM osm_graph_edges"""
+                ):
+                    walk, bike, shuttle, speed = ROAD_TYPE_DEFAULTS.get(
+                        road_type or "", DEFAULT_ROAD_ATTRS
+                    )
+                    edge_rows.append(
+                        (
+                            edge_id, int(start_node), int(end_node), float(distance),
+                            speed, DEFAULT_CONGESTION, walk, bike, shuttle,
+                        )
+                    )
+                    road_types.append(road_type or "")
+                if "vertices" in tables:
+                    columns = {
+                        row[1] for row in connection.execute("PRAGMA table_info(vertices)")
+                    }
+                    if {"x", "y"}.issubset(columns):
+                        vertex_rows = connection.execute(
+                            "SELECT id, name, category, place_id, x, y FROM vertices"
+                        ).fetchall()
+                    else:
+                        vertex_rows = connection.execute(
+                            "SELECT id, name, category, place_id FROM vertices"
+                        ).fetchall()
                 else:
+                    vertex_rows = _osm_vertex_rows(edge_rows)
+            elif "roads" in tables:
+                if "vertices" in tables:
+                    columns = {
+                        row[1] for row in connection.execute("PRAGMA table_info(vertices)")
+                    }
+                    if {"x", "y"}.issubset(columns):
+                        vertex_rows = connection.execute(
+                            "SELECT id, name, category, place_id, x, y FROM vertices"
+                        ).fetchall()
+                    else:
+                        vertex_rows = connection.execute(
+                            "SELECT id, name, category, place_id FROM vertices"
+                        ).fetchall()
+                elif "places" in tables:
                     vertex_rows = connection.execute(
-                        "SELECT id, name, category, place_id FROM vertices"
+                        "SELECT id, name, category, NULL FROM places"
                     ).fetchall()
-            else:
-                vertex_rows = connection.execute(
-                    "SELECT id, name, category, NULL FROM places"
+                edge_rows = connection.execute(
+                    """SELECT id, start_point, end_point, distance, ideal_speed,
+                              congestion, walkable, bikeable, shuttle_available
+                       FROM roads"""
                 ).fetchall()
-            edge_rows = connection.execute(
-                """SELECT id, start_point, end_point, distance, ideal_speed,
-                          congestion, walkable, bikeable, shuttle_available
-                   FROM roads"""
-            ).fetchall()
-            return _build_graph(vertex_rows, edge_rows, overrides)
+
+            # 补齐边端点中尚未出现在顶点表里的节点
+            known = {int(row[0]) for row in vertex_rows}
+            for row in edge_rows:
+                for vid in (int(row[1]), int(row[2])):
+                    if vid not in known:
+                        vertex_rows.append((vid, f"OSM节点{vid}", "intersection", None))
+                        known.add(vid)
+
+            return _build_graph(vertex_rows, edge_rows, {**osm_coords, **overrides}, road_types)
         finally:
             connection.close()
 
+    osm_road_file = next(
+        (
+            directory / filename
+            for filename in ("roads_osm_segments.csv", "roads_final.csv")
+            if (directory / filename).exists()
+        ),
+        None,
+    )
+    if osm_road_file is not None:
+        parsed = [_edge_row_from_csv(row) for row in _read_csv_dict(osm_road_file)]
+        edge_rows = [item[0] for item in parsed]
+        road_types = [item[1] for item in parsed]
+        return _build_graph(
+            _osm_vertex_rows(edge_rows),
+            edge_rows,
+            {**osm_coords, **overrides},
+            road_types,
+        )
+
     vertex_rows = [
         (int(row["id"]), row["name"], row["category"])
-        for row in _read_csv_dict(DATA_DIR / "places.csv")
+        for row in _read_csv_dict(directory / "places.csv")
     ]
     edge_rows = [
         (
@@ -227,6 +399,6 @@ def load_graph(db_path: Path | str | None = None) -> Graph:
             int(row["bikeable"]),
             int(row["shuttle_available"]),
         )
-        for row in _read_csv_dict(DATA_DIR / "roads.csv")
+        for row in _read_csv_dict(directory / "roads.csv")
     ]
-    return _build_graph(vertex_rows, edge_rows, overrides)
+    return _build_graph(vertex_rows, edge_rows, {**osm_coords, **overrides})

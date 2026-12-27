@@ -34,7 +34,12 @@ METHOD_LABELS = {
 MODE_NAMES = {"walk": "步行", "bike": "自行车", "shuttle": "电瓶车"}
 
 
-def _draw_topology(graph, highlight_path: list[int]) -> None:
+def _has_real_coordinates(graph) -> bool:
+    """判断当前顶点是否已使用真实经纬度坐标（北邮沙河校区附近）。"""
+    return any(115 <= v.x <= 117 and 39 <= v.y <= 41 for v in graph.vertices.values())
+
+
+def _draw_topology(graph, highlight_path: list[int], show_labels: bool = True) -> None:
     """用 Altair 绘制内部道路拓扑示意图，高亮规划出的路径。"""
     edge_rows = []
     highlight_pairs = set(zip(highlight_path, highlight_path[1:]))
@@ -48,6 +53,7 @@ def _draw_topology(graph, highlight_path: list[int]) -> None:
                     "x2": b.x,
                     "y2": b.y,
                     "kind": "高亮路径" if (edge.start, edge.end) in highlight_pairs else "道路",
+                    "road_type": edge.road_type or "未标注",
                     "label": f"{a.name} → {b.name}",
                 }
             )
@@ -60,7 +66,7 @@ def _draw_topology(graph, highlight_path: list[int]) -> None:
         x="x1:Q", y="y1:Q", x2="x2:Q", y2="y2:Q",
         color=alt.Color("kind:N", scale=alt.Scale(domain=["道路", "高亮路径"], range=["#9aa5b1", "#e45756"])),
         strokeDash=alt.StrokeDash("kind:N", scale=alt.Scale(domain=["道路", "高亮路径"], range=[[], []] )),
-        tooltip=["label", "kind"],
+        tooltip=["label", "kind", "road_type"],
     )
     nodes_df = pd.DataFrame(
         [
@@ -68,13 +74,16 @@ def _draw_topology(graph, highlight_path: list[int]) -> None:
             for v in graph.vertices.values()
         ]
     )
-    nodes = alt.Chart(nodes_df).mark_circle(size=140).encode(
+    nodes = alt.Chart(nodes_df).mark_circle(size=140 if len(nodes_df) <= 60 else 40).encode(
         x="x:Q", y="y:Q", color=alt.value("#2c7fb8"), tooltip=["id", "name"]
     )
-    labels = alt.Chart(nodes_df).mark_text(dy=-14, fontSize=11).encode(
-        x="x:Q", y="y:Q", text="name:N"
-    )
-    st.altair_chart((base + nodes + labels).properties(height=360), use_container_width=True)
+    chart = base + nodes
+    if show_labels:
+        labels = alt.Chart(nodes_df).mark_text(dy=-14, fontSize=11).encode(
+            x="x:Q", y="y:Q", text="name:N"
+        )
+        chart = chart + labels
+    st.altair_chart(chart.properties(height=360), use_container_width=True)
 
 
 def render() -> None:
@@ -90,8 +99,14 @@ def render() -> None:
 
     label_to_id = {label: vid for label, vid in options}
     labels = [label for label, _ in options]
+    st.caption(
+        f"当前路网：{len(graph.vertices)} 个顶点、{len(graph.edges)} 条有向边；"
+        + ("坐标来源：真实经纬度（map.osm / osm_graph_nodes）" if _has_real_coordinates(graph)
+           else "坐标来源：占位布局（等待 A 导入真实坐标）")
+    )
 
     st.sidebar.subheader("选路参数")
+    show_labels = st.sidebar.checkbox("显示节点名称标签", value=len(graph.vertices) <= 60)
     strategy_key = st.sidebar.selectbox(
         "选路策略", list(STRATEGY_LABELS.keys()), format_func=lambda k: STRATEGY_LABELS[k]
     )
@@ -130,7 +145,7 @@ def render() -> None:
                 col2.metric("总时间（秒）", result["time"])
                 st.success(" → ".join(result["path_names"]))
                 st.dataframe(pd.DataFrame(result["segments"]), use_container_width=True)
-                _draw_topology(graph, result["path"])
+                _draw_topology(graph, result["path"], show_labels)
 
     with tab_multi:
         start_label = st.selectbox("出发/返回位置", labels, key="multi_start")
@@ -162,7 +177,7 @@ def render() -> None:
                         for k, v in result["comparison"].items()
                     ))
                 st.dataframe(pd.DataFrame(result["segments"]), use_container_width=True)
-                _draw_topology(graph, result["path"])
+                _draw_topology(graph, result["path"], show_labels)
 
 
 if __name__ == "__main__":

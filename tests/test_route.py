@@ -188,6 +188,76 @@ class TestMultiTargetRoute(unittest.TestCase):
             )
             self.assertTrue(shortest_path(graph, 1, 72).found)
 
+    def test_load_graph_from_osm_csv_and_map(self) -> None:
+        """A 的 roads_final.csv + map.osm：读真实坐标、过滤自环、补全未提供属性。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "data"
+            folder.mkdir()
+            (folder / "map.osm").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <osm>
+                  <node id="9758769055" lat="40.1501" lon="116.2801"/>
+                  <node id="2203197920" lat="40.1511" lon="116.2811"/>
+                  <node id="1111111111" lat="40.1521" lon="116.2821"/>
+                </osm>""",
+                encoding="utf-8",
+            )
+            (folder / "roads_final.csv").write_text(
+                "id,start_point,end_point,distance,ideal_speed,congestion,walkable,bikeable,"
+                "shuttle_available,road_type,name,source\n"
+                "1,9758769055,2203197920,120.5,未提供,未提供,1,1,未提供,primary,国脉路,OSM\n"
+                "2,2203197920,1111111111,80.0,未提供,未提供,1,未提供,未提供,footway,步道,OSM\n"
+                "3,1111111111,1111111111,10.0,未提供,未提供,1,1,未提供,footway,自环,OSM\n",
+                encoding="utf-8-sig",
+            )
+            graph = load_graph(data_dir=folder)
+            self.assertEqual(len(graph.vertices), 3)
+            self.assertEqual(len(graph.edges), 2)
+            self.assertAlmostEqual(graph.vertices[9758769055].x, 116.2801)
+            self.assertAlmostEqual(graph.vertices[9758769055].y, 40.1501)
+            edge = graph.edges[0]
+            self.assertEqual(edge.ideal_speed, 1.4)
+            self.assertEqual(edge.congestion, 0.8)
+            self.assertTrue(edge.shuttle_available)
+            self.assertEqual(edge.road_type, "primary")
+            self.assertFalse(graph.edges[1].bikeable)
+            self.assertTrue(shortest_path(graph, 9758769055, 1111111111).found)
+
+    def test_load_graph_from_osm_sqlite_tables(self) -> None:
+        """兼容 A 的 osm_graph_nodes / osm_graph_edges 两张表。"""
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "travel.db"
+            connection = sqlite3.connect(db_path)
+            connection.executescript(
+                """
+                CREATE TABLE osm_graph_nodes (
+                    node_id TEXT PRIMARY KEY, latitude REAL NOT NULL, longitude REAL NOT NULL
+                );
+                CREATE TABLE osm_graph_edges (
+                    edge_id INTEGER PRIMARY KEY, start_node TEXT NOT NULL,
+                    end_node TEXT NOT NULL, distance REAL NOT NULL,
+                    road_type TEXT, name TEXT
+                );
+                """
+            )
+            connection.executemany(
+                "INSERT INTO osm_graph_nodes VALUES (?, ?, ?)",
+                [("1001", 40.15, 116.28), ("1002", 40.16, 116.29)],
+            )
+            connection.execute(
+                "INSERT INTO osm_graph_edges VALUES (1, '1001', '1002', 150.0, 'residential', '测试路')"
+            )
+            connection.commit()
+            connection.close()
+
+            graph = load_graph(db_path)
+            self.assertEqual(len(graph.vertices), 2)
+            self.assertEqual(len(graph.edges), 1)
+            self.assertEqual(graph.edges[0].road_type, "residential")
+            self.assertAlmostEqual(graph.vertices[1001].x, 116.28)
+
 
 if __name__ == "__main__":
     unittest.main()

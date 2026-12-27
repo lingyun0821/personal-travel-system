@@ -110,3 +110,24 @@ PYTHONPATH=. python -m tests.benchmark_route
 8 个目标时三者代价均为 `1811.20`；耗时分别为最近邻+2-opt `0.000251 s`、分支限界 `0.049979 s`、全枚举 `0.272859 s`。
 
 **结论**：全枚举随目标数呈 `n!` 增长，8→10 个目标时分支限界耗时从约 0.05 s 增至约 0.82 s（约 16 倍），10 个目标已超过全枚举上限；最近邻+2-opt 在两种规模下均保持毫秒级，且在上述样例中与精确最优解偏差为 0%～4.88%，适合实际规模使用。待 A 的正式数据到位后，直接用 `load_graph()` 复测即可。
+
+## 七、A 的真实 OSM 数据接入（feature-data 6818f62 起）
+
+`load_graph()` 已扩展为自动识别 A 的真实数据，无需改算法代码：
+
+| 数据来源 | 加载方式 |
+|---|---|
+| SQLite `osm_graph_edges` + `osm_graph_nodes` | 由 `database/build_osm_graph.py` 生成；顶点取边端点，坐标取 `osm_graph_nodes.longitude / latitude` |
+| `data/roads_osm_segments.csv`（A 按 `docs/road_edge_completion_plan.md` 补足后）或 `data/roads_final.csv` | 顶点取道路端点，坐标取 `data/map.osm` 的 node 经纬度（经度作 x、纬度作 y） |
+| 旧 `roads` / `places` 表与 `places.csv` / `roads.csv` | 保持向后兼容，用于未合并 A 数据时的单元测试与演示 |
+
+**属性回退规则**：源数据中的 `ideal_speed / congestion / walkable / bikeable / shuttle_available` 若为「未提供」或空值，按 `road_type` 采用与 `docs/road_edge_completion_plan.md` 一致的默认推断值（如 `primary → 1.4 / 0.8 / 步行·自行车·电瓶车可通行`，`footway → 1.0 / 0.8 / 仅步行`）。这是**教学演示用统一默认参数，非实测值**；显式填写的字段优先于推断值。自环边（`start_point == end_point`）自动跳过。
+
+**真实数据端到端验证**（从 `feature-data` 取 `map.osm` 与 `roads_final.csv` 到临时目录运行）：
+
+- A 现状 69 条边：`load_graph()` 得到 116 顶点 / 67 条有效边（跳过 2 条自环），坐标为真实经纬度；但图极稀疏，最大可达节点仅 6/116。
+- 按补足方案生成 902 条有向边后：529 顶点 / 902 边、最大强连通块 281 节点；单目标三种策略均可达（如 36.3 m 路程，步行 32.4 s、自行车 16.2 s）；8 目标多目标回路最近邻+2-opt 代价 3152.6、分支限界与全枚举均为 3147.7（偏差约 0.16%）。
+
+**地图合规**：展示层仍使用自绘内部道路拓扑示意，不加载任何第三方地图瓦片；`map.osm` 仅为数据来源，A 已保留 `© OpenStreetMap contributors` 与 ODbL 署名。
+
+**分支合并说明**：A 的正式数据在 `feature-data` 分支，C 的适配代码在 `feature-route` 分支；组长把 `feature-data` 合并进 `develop` 后，本机切换到含 A 数据的分支即可自动生效，C 代码无需改动。
