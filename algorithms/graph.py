@@ -4,11 +4,14 @@
 1. 顶点代表「交叉口或建筑物」，边代表「单行道路」，因此默认按有向图处理。
 2. load_graph() 统一向上层提供 Graph 对象，C 模块的算法只依赖本接口，
    不直接依赖 A 模块的具体表结构或数据量。
-3. 加载优先级：SQLite 的 vertices / osm_graph_nodes / places 表 → CSV 事实数据。
-   坐标来源：vertices 表 x/y → data/vertices.csv → osm_graph_nodes 表 → data/map.osm 节点经纬度 → 占位坐标。
+3. 加载优先级：SQLite 的 vertices / osm_graph_nodes / places 表 → CSV 事实数据；
+   CSV 道路优先级：roads_full.csv（两层顶点+接入边）> roads_osm_segments.csv > roads_final.csv > roads.csv。
+   若 vertices.csv 含 category 列，则作为完整两层顶点表加载，否则仅作为坐标覆盖。
+   坐标来源：vertices 表 x/y → vertices.csv → osm_graph_nodes 表 → map.osm 节点经纬度 → 占位坐标。
 4. 兼容 A 的真实 OSM 数据（data/map.osm、roads_final.csv、roads_osm_segments.csv、
-   osm_graph_nodes / osm_graph_edges 表）；源数据中「未提供」的业务属性按 highway 类型
-   采用统一默认推断值，并在文档中注明为教学默认参数，不伪造实测值。
+   osm_graph_nodes / osm_graph_edges 表）与 C 的补齐数据（data_supplement/）；源数据中
+   「未提供」的业务属性按 highway 类型采用统一默认推断值，并在文档中注明为教学默认参数，
+   不伪造实测值。
 """
 
 from __future__ import annotations
@@ -179,6 +182,29 @@ def _load_coordinate_overrides(directory: Path) -> dict[int, tuple[float, float]
     return overrides
 
 
+def _vertex_table_csv(directory: Path) -> list[tuple] | None:
+    """读取完整两层顶点表（含 category 列），返回 _build_graph 所需的顶点行。"""
+    rows = _read_csv_dict(directory / "vertices.csv")
+    if not rows or "category" not in rows[0]:
+        return None
+    result: list[tuple] = []
+    for row in rows:
+        place_id = row.get("place_id", "")
+        has_xy = {"x", "y"}.issubset(row) and row["x"] not in ("", None) and row["y"] not in ("", None)
+        if has_xy:
+            result.append((
+                int(row["id"]), row.get("name", ""), row["category"],
+                int(place_id) if place_id not in ("", None) else None,
+                float(row["x"]), float(row["y"]),
+            ))
+        else:
+            result.append((
+                int(row["id"]), row.get("name", ""), row["category"],
+                int(place_id) if place_id not in ("", None) else None,
+            ))
+    return result
+
+
 def _load_osm_coordinates(osm_path: Path) -> dict[int, tuple[float, float]]:
     """解析 data/map.osm 的 node 经纬度；以经度作 x、纬度作 y 供拓扑展示。"""
     if not osm_path.exists():
@@ -272,7 +298,8 @@ def load_graph(
     数据源优先级：
     - SQLite：osm_graph_edges（A 的 OSM 道路图） > roads；顶点优先 vertices 表，
       其次由 OSM 边端点生成；坐标来自 vertices 表 / map.osm / vertices.csv。
-    - CSV：roads_osm_segments.csv > roads_final.csv > roads.csv；
+    - CSV：roads_full.csv > roads_osm_segments.csv > roads_final.csv > roads.csv；
+      若 vertices.csv 含 category 列则作为完整两层顶点表，否则仅覆盖坐标；
       OSM 道路文件配合 map.osm 节点坐标，旧 roads.csv 配合 places.csv。
     """
     directory = Path(data_dir) if data_dir is not None else DATA_DIR
@@ -367,7 +394,7 @@ def load_graph(
     osm_road_file = next(
         (
             directory / filename
-            for filename in ("roads_osm_segments.csv", "roads_final.csv")
+            for filename in ("roads_full.csv", "roads_osm_segments.csv", "roads_final.csv")
             if (directory / filename).exists()
         ),
         None,
@@ -376,8 +403,9 @@ def load_graph(
         parsed = [_edge_row_from_csv(row) for row in _read_csv_dict(osm_road_file)]
         edge_rows = [item[0] for item in parsed]
         road_types = [item[1] for item in parsed]
+        vertex_rows = _vertex_table_csv(directory) or _osm_vertex_rows(edge_rows)
         return _build_graph(
-            _osm_vertex_rows(edge_rows),
+            vertex_rows,
             edge_rows,
             {**osm_coords, **overrides},
             road_types,

@@ -131,3 +131,7 @@ PYTHONPATH=. python -m tests.benchmark_route
 **地图合规**：展示层仍使用自绘内部道路拓扑示意，不加载任何第三方地图瓦片；`map.osm` 仅为数据来源，A 已保留 `© OpenStreetMap contributors` 与 ODbL 署名。
 
 **分支合并说明**：A 的正式数据在 `feature-data` 分支，C 的适配代码在 `feature-route` 分支；组长把 `feature-data` 合并进 `develop` 后，本机切换到含 A 数据的分支即可自动生效，C 代码无需改动。
+
+## 八、数据补齐与两层顶点表（data_supplement/）
+
+`load_graph()` 进一步支持 `roads_full.csv` 与含 `category` 列的 `vertices.csv` 完整两层顶点表（交叉口 + 建筑物 + 设施，带经纬度）。C 已按「真实数据用足 + 教学模拟明确标注」产出达标规模的补齐数据：`scripts/build_supplement_data.py` 与 `data_supplement/`（4808 顶点 / 9060 边 / 60 设施 16 种 / 每地点 20 建筑），18 个单元测试全部通过，三种策略单目标与 8 目标回路均验证可达。三条数据路线（已有 / 自补 / 网上找数据）的实测结论、真实与模拟分层声明及给 A 的合并建议见 `docs/data_supplement_guide.md`。

@@ -259,5 +259,58 @@ class TestMultiTargetRoute(unittest.TestCase):
             self.assertAlmostEqual(graph.vertices[1001].x, 116.28)
 
 
+class TestSupplementData(unittest.TestCase):
+    """两层顶点表（交叉口+建筑物）与补齐数据的加载及算法回归。"""
+
+    def test_vertex_table_csv_and_roads_full_priority(self) -> None:
+        """含 category 列的 vertices.csv 作为完整顶点表，roads_full.csv 优先加载。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "vertices.csv").write_text(
+                "id,name,category,place_id,x,y,source\n"
+                "1001,路口A,intersection,1,116.2801,40.1501,OSM\n"
+                "1002,教学楼,building,1,116.2802,40.1502,模拟\n"
+                "1003,图书馆,building,1,116.2803,40.1503,模拟\n",
+                encoding="utf-8-sig",
+            )
+            (folder / "roads_full.csv").write_text(
+                "id,start_point,end_point,distance,ideal_speed,congestion,walkable,bikeable,"
+                "shuttle_available,road_type,name,source\n"
+                "1,1001,1002,50.0,1.0,0.8,1,0,0,footway,步道,模拟\n"
+                "2,1002,1001,50.0,1.0,0.8,1,0,0,footway,步道,模拟\n"
+                "3,1001,1003,60.0,1.0,0.8,1,0,0,footway,步道,模拟\n"
+                "4,1003,1001,60.0,1.0,0.8,1,0,0,footway,步道,模拟\n",
+                encoding="utf-8-sig",
+            )
+            graph = load_graph(data_dir=folder)
+            self.assertEqual(len(graph.vertices), 3)
+            self.assertEqual(len(graph.edges), 4)
+            self.assertEqual(graph.vertices[1002].category, "building")
+            self.assertEqual(graph.vertices[1002].place_id, 1)
+            self.assertAlmostEqual(graph.vertices[1002].x, 116.2802)
+            self.assertTrue(shortest_path(graph, 1002, 1003).found)
+
+    def test_supplement_dataset_meets_targets(self) -> None:
+        """data_supplement 满足课程数量指标且三种策略均可完成多目标规划。"""
+        folder = Path(__file__).resolve().parent.parent / "data_supplement"
+        if not folder.exists():
+            self.skipTest("尚未生成 data_supplement，运行 python -m scripts.build_supplement_data")
+        graph = load_graph(data_dir=folder)
+        self.assertGreaterEqual(len(graph.vertices), 200)
+        self.assertGreaterEqual(len(graph.edges), 200)
+        real_buildings = [v for v in graph.vertices.values()
+                          if v.category == "building" and v.place_id == 0]
+        self.assertGreaterEqual(len(real_buildings), 10)
+        start, end = real_buildings[0].id, real_buildings[-1].id
+        self.assertTrue(shortest_path(graph, start, end, "distance").found)
+        self.assertTrue(shortest_path(graph, start, end, "time").found)
+        self.assertTrue(shortest_path(graph, start, end, "multi_modal").found)
+        targets = [v.id for v in real_buildings[1:9]]
+        result = multi_target_route(graph, start, targets, method="nearest_neighbor_2opt")
+        self.assertTrue(result.found, result.reason)
+        self.assertEqual(result.path[0], start)
+        self.assertEqual(result.path[-1], start)
+
+
 if __name__ == "__main__":
     unittest.main()
